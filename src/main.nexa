@@ -1,0 +1,259 @@
+// csv — CSV parse / stringify for NEXA, in pure NEXA.
+//
+// Every action is prefixed with `csv_` because imported action names
+// share one global namespace in NEXA.
+//
+// Rows are [[String]]: an array of rows, each row an array of field
+// strings. Parsing is a byte-at-a-time state machine, so multi-byte
+// UTF-8 text (Japanese, emoji, ...) inside fields passes through
+// untouched — the only bytes treated specially are ASCII comma,
+// quote, CR and LF, which never occur inside a UTF-8 sequence.
+//
+// The parser is lenient where real-world CSV is sloppy (see README):
+// a quote is only special at the very start of a field, an unclosed
+// quote reads the rest of the input as that field, bare CR counts
+// as a row separator, and whitespace is never trimmed.
+
+action csv_empty_row() {
+    var row = [""]
+    remove_at(row, 0)
+    return row
+}
+
+action csv_empty_rows() {
+    var rows = [[""]]
+    remove_at(rows, 0)
+    return rows
+}
+
+// Parse CSV text into rows of fields.
+// - Quoted fields may contain commas, CR and LF; "" inside a
+//   quoted field is one literal quote.
+// - Row separators outside quotes: LF, CRLF, or bare CR.
+// - A trailing separator does not create an extra row:
+//   csv_parse("a\n") is one row. An empty line in the middle is a
+//   row with one empty field: csv_parse("a\n\nb") has 3 rows and
+//   the middle row is [""].
+// - Empty input is zero rows: len(csv_parse("")) == 0.
+// - An unclosed quote is lenient: the rest of the input becomes
+//   that field (csv_parse("\"abc") is [["abc"]]).
+// - A quote anywhere other than the first byte of a field is a
+//   literal character, and characters after a closing quote are
+//   appended literally. Whitespace is kept exactly as written.
+action csv_parse(text) {
+    var s = text + ""
+    var rows = csv_empty_rows()
+    if len(s) == 0 {
+        return rows
+    }
+    var row = csv_empty_row()
+    var field = ""
+    var in_quotes = false
+    var field_started = false
+    var i = 0
+    while i < len(s) {
+        var c = char_at(s, i)
+        if in_quotes {
+            if c == "\"" {
+                if char_at(s, i + 1) == "\"" {
+                    field = field + "\""
+                    i = i + 2
+                } else {
+                    in_quotes = false
+                    i = i + 1
+                }
+            } else {
+                field = field + c
+                i = i + 1
+            }
+        } else if c == "\"" and !field_started {
+            in_quotes = true
+            field_started = true
+            i = i + 1
+        } else if c == "," {
+            append(row, field)
+            field = ""
+            field_started = false
+            i = i + 1
+        } else if c == "\n" {
+            append(row, field)
+            append(rows, row)
+            row = csv_empty_row()
+            field = ""
+            field_started = false
+            i = i + 1
+        } else if c == "\r" {
+            append(row, field)
+            append(rows, row)
+            row = csv_empty_row()
+            field = ""
+            field_started = false
+            if char_at(s, i + 1) == "\n" {
+                i = i + 2
+            } else {
+                i = i + 1
+            }
+        } else {
+            field = field + c
+            field_started = true
+            i = i + 1
+        }
+    }
+    // Flush the last field/row unless the input ended exactly on a
+    // row separator (then field_started is false and row is empty).
+    // len(row) > 0 covers a trailing comma: "a," is ["a", ""].
+    if field_started or len(row) > 0 {
+        append(row, field)
+        append(rows, row)
+    }
+    return rows
+}
+
+// Escape one field: quoted (with "" for each literal quote) only
+// when it contains a comma, quote, LF or CR; otherwise returned
+// unchanged. The empty field stays empty, never "".
+action csv_escape_field(s) {
+    var v = s + ""
+    var needs_quotes = false
+    var i = 0
+    while i < len(v) {
+        var c = char_at(v, i)
+        if c == "," or c == "\"" or c == "\n" or c == "\r" {
+            needs_quotes = true
+        }
+        i = i + 1
+    }
+    if !needs_quotes {
+        return v
+    }
+    var out = "\""
+    var j = 0
+    while j < len(v) {
+        var ch = char_at(v, j)
+        if ch == "\"" {
+            out = out + "\"\""
+        } else {
+            out = out + ch
+        }
+        j = j + 1
+    }
+    return out + "\""
+}
+
+// One row as CSV text, no trailing newline:
+// csv_row(["a", "b,c"]) -> "a,\"b,c\"". An empty row is "".
+action csv_row(fields) {
+    var pin_fields = ""  // element-type pin
+    if len(fields) > 0 {
+        pin_fields = fields[0]
+    }
+    var out = ""
+    var i = 0
+    while i < len(fields) {
+        if i > 0 {
+            out = out + ","
+        }
+        out = out + csv_escape_field(fields[i] + "")
+        i = i + 1
+    }
+    return out
+}
+
+// Rows as CSV text: rows joined by LF, with a trailing LF when
+// there is at least one row. Zero rows give "".
+// csv_parse(csv_stringify(rows)) gives rows back, with one
+// exception: a row with zero fields stringifies to an empty line,
+// which parses back as [""] (CSV cannot tell the two apart).
+action csv_stringify(rows) {
+    var pin_rows = [[""]]  // element-type pin
+    pin_rows = rows
+    var out = ""
+    var i = 0
+    while i < len(rows) {
+        out = out + csv_row(rows[i]) + "\n"
+        i = i + 1
+    }
+    return out
+}
+
+// Parse a single line into fields. Note the deliberate difference
+// from csv_parse: csv_parse_row("") is [""] (one empty field —
+// that is what an empty line means), while csv_parse("") is zero
+// rows (no lines at all). A newline inside the input is not
+// expected here; if present, only the first row is returned,
+// except that a quoted field may still span it.
+action csv_parse_row(line) {
+    var s = line + ""
+    if len(s) == 0 {
+        return [""]
+    }
+    var rows = csv_parse(s)
+    return rows[0]
+}
+
+// Field at row r, column c, or "" when out of range (negative,
+// past the last row, or past the end of a short row).
+action csv_get(rows, r, c) {
+    var pin_rows = [[""]]  // element-type pin
+    pin_rows = rows
+    var row_index = r + 0
+    var col_index = c + 0
+    if row_index < 0 or row_index >= len(rows) {
+        return ""
+    }
+    var row = rows[row_index]
+    if col_index < 0 or col_index >= len(row) {
+        return ""
+    }
+    return row[col_index] + ""
+}
+
+// One column as [String], one entry per row; rows too short to
+// have that column contribute "". A negative index gives a column
+// of "" (one per row), not an error.
+action csv_column(rows, index) {
+    var pin_rows = [[""]]  // element-type pin
+    pin_rows = rows
+    var col_index = index + 0
+    var out = csv_empty_row()
+    var i = 0
+    while i < len(rows) {
+        append(out, csv_get(rows, i, col_index))
+        i = i + 1
+    }
+    return out
+}
+
+// Smoke-test the package and return true. These literal call sites
+// also pin each action's parameter types, which is what lets this
+// library pass `nexa check` standalone, before any consumer
+// imports it.
+action csv_self_check() {
+    // Direct literal calls first: these pin the [[String]]
+    // parameter type, which the pin lines alone cannot do.
+    assert(csv_stringify([["a", "b"]]) == "a,b\n")
+    assert(csv_get([["a"]], 0, 0) == "a")
+    assert(csv_column([["a"], ["b"]], 0)[0] == "a")
+    assert(len(csv_empty_row()) == 0)
+    assert(len(csv_empty_rows()) == 0)
+    var rows = csv_parse("a,b\n\"c,d\",\"e\"\"f\"\n")
+    assert(len(rows) == 2)
+    assert(csv_get(rows, 0, 0) == "a")
+    assert(csv_get(rows, 0, 1) == "b")
+    assert(csv_get(rows, 1, 0) == "c,d")
+    assert(csv_get(rows, 1, 1) == "e\"f")
+    assert(csv_get(rows, 9, 9) == "")
+    assert(csv_stringify(rows) == "a,b\n\"c,d\",\"e\"\"f\"\n")
+    assert(csv_escape_field("plain") == "plain")
+    assert(csv_escape_field("a,b") == "\"a,b\"")
+    assert(csv_row(["a", "b,c"]) == "a,\"b,c\"")
+    var fields = csv_parse_row("x,\"y,z\"")
+    assert(len(fields) == 2)
+    assert(fields[0] == "x")
+    assert(fields[1] == "y,z")
+    var col = csv_column(rows, 1)
+    assert(len(col) == 2)
+    assert(col[0] == "b")
+    assert(col[1] == "e\"f")
+    return true
+}

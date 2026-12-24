@@ -1,0 +1,18 @@
+[project]
+name = "csv"
+version = "0.1.0"
+description = "CSV parse and stringify for NEXA: quoted fields, embedded commas/newlines, CRLF, round-trip safe."
+authors = []
+
+[language]
+version = "1.1"
+
+[build]
+entry = "src/main.nexa"
+target = "native"
+optimization = "release"
+output = "build"
+
+[dependencies]
+
+[dev-dependencies]

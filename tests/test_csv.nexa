@@ -1,0 +1,136 @@
+// Tests for the csv package. Run with: nexa test
+import "../src/main.nexa"
+
+assert(csv_self_check())
+
+// parse: basics, trailing newline, empty input, empty lines
+var rows = csv_parse("a,b,c\n1,2,3\n")
+assert(len(rows) == 2)
+assert(csv_get(rows, 0, 0) == "a")
+assert(csv_get(rows, 1, 2) == "3")
+assert(len(csv_parse("")) == 0)
+assert(len(csv_parse("a\n")) == 1)
+var one = csv_parse("only")
+assert(len(one) == 1)
+assert(csv_get(one, 0, 0) == "only")
+var blank_mid = csv_parse("a\n\nb")
+assert(len(blank_mid) == 3)
+assert(len(blank_mid[1]) == 1)
+assert(csv_get(blank_mid, 1, 0) == "")
+var just_newline = csv_parse("\n")
+assert(len(just_newline) == 1)
+assert(csv_get(just_newline, 0, 0) == "")
+var trailing_comma = csv_parse("a,")
+assert(len(trailing_comma[0]) == 2)
+assert(csv_get(trailing_comma, 0, 1) == "")
+var commas = csv_parse(",,")
+assert(len(commas[0]) == 3)
+assert(csv_get(commas, 0, 2) == "")
+
+// parse: quoting — embedded comma/newline, "" escape, CRLF,
+// bare CR, unclosed quote, whitespace kept, quote not at field
+// start is literal
+var quoted = csv_parse("\"a,b\",\"line1\nline2\",\"say \"\"hi\"\"\"")
+assert(len(quoted) == 1)
+assert(csv_get(quoted, 0, 0) == "a,b")
+assert(csv_get(quoted, 0, 1) == "line1\nline2")
+assert(csv_get(quoted, 0, 2) == "say \"hi\"")
+var crlf = csv_parse("a,b\r\nc,d\r\n")
+assert(len(crlf) == 2)
+assert(csv_get(crlf, 1, 1) == "d")
+var bare_cr = csv_parse("a\rb")
+assert(len(bare_cr) == 2)
+assert(csv_get(bare_cr, 1, 0) == "b")
+var unclosed = csv_parse("\"abc")
+assert(len(unclosed) == 1)
+assert(csv_get(unclosed, 0, 0) == "abc")
+var spaced = csv_parse(" a , b ")
+assert(csv_get(spaced, 0, 0) == " a ")
+assert(csv_get(spaced, 0, 1) == " b ")
+var mid_quote = csv_parse("a\"b,c")
+assert(csv_get(mid_quote, 0, 0) == "a\"b")
+var quoted_crlf = csv_parse("\"a\r\nb\",c")
+assert(csv_get(quoted_crlf, 0, 0) == "a\r\nb")
+var after_quote = csv_parse("\"a\"x,b")
+assert(csv_get(after_quote, 0, 0) == "ax")
+var space_quote = csv_parse(" \"a\"")
+assert(csv_get(space_quote, 0, 0) == " \"a\"")
+var empty_quoted = csv_parse("\"\",x")
+assert(len(empty_quoted[0]) == 2)
+assert(csv_get(empty_quoted, 0, 0) == "")
+assert(csv_get(empty_quoted, 0, 1) == "x")
+
+// parse: Japanese text survives byte-wise processing, quoted or not
+var jp = csv_parse("名前,メモ\nりんたろう,\"こんにちは、世界\"\n")
+assert(csv_get(jp, 0, 0) == "名前")
+assert(csv_get(jp, 1, 0) == "りんたろう")
+assert(csv_get(jp, 1, 1) == "こんにちは、世界")
+
+// escape_field / row / stringify
+assert(csv_escape_field("") == "")
+assert(csv_escape_field("plain") == "plain")
+assert(csv_escape_field("a,b") == "\"a,b\"")
+assert(csv_escape_field("say \"hi\"") == "\"say \"\"hi\"\"\"")
+assert(csv_escape_field("a\nb") == "\"a\nb\"")
+assert(csv_escape_field("a\rb") == "\"a\rb\"")
+assert(csv_row(["a", "b,c", ""]) == "a,\"b,c\",")
+var empty_fields = [""]
+remove_at(empty_fields, 0)
+assert(csv_row(empty_fields) == "")
+var empty_rows = [[""]]
+remove_at(empty_rows, 0)
+assert(csv_stringify(empty_rows) == "")
+assert(csv_stringify([["a", "b"], ["1", "2"]]) == "a,b\n1,2\n")
+assert(csv_stringify([[""]]) == "\n")
+// A zero-field row stringifies to an empty line and parses back
+// as [""] — CSV cannot tell the two apart (documented limit).
+var zero_field_row = [empty_fields]
+assert(csv_stringify(zero_field_row) == "\n")
+assert(csv_get(csv_parse(csv_stringify(zero_field_row)), 0, 0) == "")
+
+// round trip: parse(stringify(rows)) is rows again, checked by
+// stringifying the re-parse and by spot-checking fields
+var original = [["name", "note"], ["りんたろう", "a,b"], ["x", "say \"hi\"\nbye"], ["", ""]]
+var text = csv_stringify(original)
+var back = csv_parse(text)
+assert(len(back) == 4)
+assert(csv_stringify(back) == text)
+assert(csv_get(back, 1, 0) == "りんたろう")
+assert(csv_get(back, 1, 1) == "a,b")
+assert(csv_get(back, 2, 1) == "say \"hi\"\nbye")
+assert(csv_get(back, 3, 0) == "")
+assert(csv_get(back, 3, 1) == "")
+
+// parse_row: empty line is [""], unlike csv_parse("") == 0 rows
+var empty_line = csv_parse_row("")
+assert(len(empty_line) == 1)
+assert(empty_line[0] == "")
+var fields = csv_parse_row("x,\"y,z\",")
+assert(len(fields) == 3)
+assert(fields[1] == "y,z")
+assert(fields[2] == "")
+
+// get: out of range is "", including negative and short rows
+var ragged = csv_parse("a,b,c\n1\n")
+assert(csv_get(ragged, 0, 2) == "c")
+assert(csv_get(ragged, 1, 1) == "")
+assert(csv_get(ragged, 1, 99) == "")
+assert(csv_get(ragged, 99, 0) == "")
+assert(csv_get(ragged, -1, 0) == "")
+assert(csv_get(ragged, 0, -1) == "")
+assert(csv_get(empty_rows, 0, 0) == "")
+
+// column: one entry per row, "" for short rows / bad index
+var col = csv_column(ragged, 1)
+assert(len(col) == 2)
+assert(col[0] == "b")
+assert(col[1] == "")
+var col0 = csv_column(ragged, 0)
+assert(col0[0] == "a")
+assert(col0[1] == "1")
+var col_neg = csv_column(ragged, -1)
+assert(len(col_neg) == 2)
+assert(col_neg[0] == "")
+assert(len(csv_column(empty_rows, 0)) == 0)
+
+print("all csv tests passed")
